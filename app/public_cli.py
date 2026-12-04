@@ -91,7 +91,7 @@ def main(argv=None) -> int:
         from app.observability import emit
         emit('public_sync_error', error_type='maintenance_failed')
         code = str(exc) if isinstance(exc, PublicSourceError) else 'PUBLIC_MAINTENANCE_FAILED'
-        from scripts.sync_incident import diagnostic
+        from app.diagnostic import diagnostic
         print(json.dumps({'status': 'failed', 'error_code': code, 'command': args.command,
                           'diagnostic': diagnostic(exc)}))
         return 1

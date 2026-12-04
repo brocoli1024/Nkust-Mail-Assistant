@@ -1,5 +1,6 @@
 import json
-from scripts.sync_incident import diagnostic, signature
+from app.diagnostic import diagnostic
+from scripts.sync_incident import signature
 
 
 def test_safe_chain():
