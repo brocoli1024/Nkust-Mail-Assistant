@@ -69,3 +69,18 @@ def test_demo_disables_real_accounts(web, oauth, monkeypatch):
         for path in ('/auth/google', '/auth/google/callback', '/sync', '/api/me', '/internal/source-diagnostics/run'):
             assert client.get(path).status_code == 403
         assert client.get('/demo').status_code == 200
+
+
+def test_pooled_probe_uses_transaction_timeout(monkeypatch):
+    from unittest.mock import Mock
+    from sqlalchemy.engine import make_url
+    from app.api import health
+
+    factory = Mock()
+    monkeypatch.setattr(health, 'create_engine', factory)
+    health.probe_engine(make_url('postgresql://localhost/test'))
+    assert factory.call_args.kwargs['connect_args'] == {'connect_timeout': 2}
+    connection = Mock()
+    connection.dialect.name = 'postgresql'
+    health.set_probe_timeout(connection)
+    connection.exec_driver_sql.assert_called_once_with('SET LOCAL statement_timeout = 2000')

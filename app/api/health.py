@@ -10,14 +10,21 @@ from sqlalchemy.pool import NullPool
 
 from app.database.schema import REQUIRED_REVISION
 from app.observability import emit
+from app.diagnostic import diagnostic
 
 router = APIRouter()
 
 
 def probe_engine(url):
     # Separate pool and bounded driver/query timeouts keep probes independent.
-    args = {'connect_timeout': 2, 'options': '-c statement_timeout=2000'} if url.get_backend_name() == 'postgresql' else {'timeout': 2}
+    args = {'connect_timeout': 2} if url.get_backend_name() == 'postgresql' else {'timeout': 2}
     return create_engine(url, poolclass=NullPool, connect_args=args, hide_parameters=True)
+
+
+def set_probe_timeout(connection):
+    # Poolers may reject startup options. Limit only this transaction.
+    if connection.dialect.name == 'postgresql':
+        connection.exec_driver_sql('SET LOCAL statement_timeout = 2000')
 
 
 @router.get('/health/live')
@@ -29,9 +36,10 @@ def live():
 def ready(request: Request):
     try:
         with request.app.state.health_engine.connect() as connection:
+            set_probe_timeout(connection)
             revision = connection.scalar(text('SELECT version_num FROM alembic_version'))
-    except Exception:
-        emit('readiness_failed', error_type='database_unavailable')
+    except Exception as exc:
+        emit('readiness_failed', error_type='database_unavailable', diagnostic=diagnostic(exc))
         return JSONResponse({'status': 'not_ready'}, status_code=503)
     if revision != REQUIRED_REVISION:
         emit('readiness_failed', error_type='schema_mismatch')
@@ -48,6 +56,7 @@ def status(request: Request):
     if not hmac.compare_digest(supplied.encode(), ('Bearer ' + token).encode()):
         raise HTTPException(401)
     with request.app.state.health_engine.connect() as connection:
+        set_probe_timeout(connection)
         counts = dict(connection.execute(text(
             'SELECT status, COUNT(*) FROM public_sync_runs GROUP BY status')).all())
         last = connection.scalar(text(
