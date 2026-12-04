@@ -14,6 +14,7 @@ on:
         type: string
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: public-announcement-sync
   cancel-in-progress: false
@@ -31,9 +32,50 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-web.txt
       - name: Refresh independent public sources
+        id: refresh
+        continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.NKUST_PUBLIC_SYNC_DATABASE_URL }}
           NKUST_OFFICE_DISCOVERY_TRIGGER_SECRET: ${{ secrets.NKUST_OFFICE_DISCOVERY_TRIGGER_SECRET }}
           NKUST_PUBLIC_ANNOUNCEMENT_ID: ${{ inputs.announcement_id }}
           NKUST_PUBLIC_OFFICE_URL: ${{ inputs.office_url }}
         run: python scripts/refresh_public_sources.py
+      - name: Compare with the last completed sync
+        id: compare
+        if: steps.refresh.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.refresh.outputs.incident }}
+          TARGETED: ${{ inputs.announcement_id != '' || inputs.office_url != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$TARGETED" == true || ! "$KEY" =~ ^[a-f0-9]{64}$ ]]; then
+            echo 'Targeted or unidentified failure. Alerting without grouping.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+          echo "$KEY" > "$RUNNER_TEMP/incident.txt"
+          api="repos/$GITHUB_REPOSITORY/actions"
+          previous=$(gh api "$api/workflows/public-announcements.yml/runs?branch=$GITHUB_REF_NAME&status=completed&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if [[ -n "$previous" ]]; then
+            names=$(gh api "$api/runs/$previous/artifacts" --jq '.artifacts[] | select(.expired == false) | .name')
+            if grep -Fxq "incident-$KEY" <<< "$names"; then
+              echo 'repeat=true' >> "$GITHUB_OUTPUT"
+              echo "::warning::Public sync still failed. Duplicate notification suppressed."
+              echo "**同步仍失敗，已合併重複通知。** [上次執行]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$previous)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo '**同步失敗，首次發生或故障內容改變。**' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record incident for the next run
+        if: steps.compare.outputs.key != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: incident-${{ steps.compare.outputs.key }}
+          path: ${{ runner.temp }}/incident.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Report new or unclassified failures
+        if: always() && steps.refresh.outcome == 'failure' && steps.compare.outputs.repeat != 'true'
+        run: exit 1
