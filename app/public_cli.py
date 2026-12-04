@@ -89,7 +89,9 @@ def main(argv=None) -> int:
         return 0 if result.status == 'success' else 1
     except Exception as exc:
         code = str(exc) if isinstance(exc, PublicSourceError) else 'PUBLIC_MAINTENANCE_FAILED'
-        print(json.dumps({'status': 'failed', 'error_code': code}))
+        from scripts.sync_incident import diagnostic
+        print(json.dumps({'status': 'failed', 'error_code': code, 'command': args.command,
+                          'diagnostic': diagnostic(exc)}))
         return 1
     finally:
         if database is not None:
